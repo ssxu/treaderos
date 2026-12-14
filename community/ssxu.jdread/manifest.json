@@ -1,0 +1,81 @@
+{
+  "id": "ssxu.jdread",
+  "name": {
+    "zh": "京东读书",
+    "en": "JD Read"
+  },
+  "description": {
+    "zh": "京东读书网页版：在宿主面板登录一次，设备上翻你的书架、选章在线看。宿主边读边把正文一段段推过来，不批量下载。",
+    "en": "JD Read web: sign in once in the host panel, then browse your shelf and read chapter by chapter on the device. The host hands over the text piece by piece while you read; no bulk downloading."
+  },
+  "version": "0.4.4",
+  "author": "ssxu",
+  "icon": "book",
+  "runtime": 2,
+  "permissions": [
+    "storage",
+    "remote"
+  ],
+  "memory": "1M",
+  "remote": {
+    "functions": [
+      "status",
+      "loginQr",
+      "loginState",
+      "shelf",
+      "covers",
+      "cover",
+      "search",
+      "chapters",
+      "segments",
+      "signOut",
+      "probe"
+    ]
+  },
+  "server": {
+    "hosts": [
+      "e-m.jd.com",
+      "m.jd.com",
+      "jd.com",
+      "360buyimg.com"
+    ]
+  },
+  "settings": [
+    {
+      "key": "s1",
+      "type": "section",
+      "label": "抓取节奏（避免被京东当成机器）"
+    },
+    {
+      "key": "gap",
+      "type": "number",
+      "label": "每翻一页后等几秒",
+      "default": 4,
+      "min": 1,
+      "max": 30
+    },
+    {
+      "key": "maxDay",
+      "type": "number",
+      "label": "每天最多取几章（0 是不限）",
+      "default": 80,
+      "min": 0,
+      "max": 500
+    },
+    {
+      "key": "waitMs",
+      "type": "number",
+      "label": "同一章里每页之间最少等几毫秒",
+      "default": 900,
+      "min": 300,
+      "max": 5000
+    }
+  ],
+  "panel": {
+    "functions": [
+      "signOut",
+      "probe",
+      "probeSearch"
+    ]
+  }
+}
