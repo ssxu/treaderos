@@ -712,11 +712,12 @@ function tick() {
   }
   const w = where(u);
   notePos(w);
-  // 翻页了（或者刚换了一个窗口）：标题栏的章名和本章进度要跟着变，重画一次（还是同一页，系统只刷变的那点）。/
-  // The page turned, or a fresh window just opened: the chapter name and progress in the top bar follow it, so redraw
-  // (same page, only the changed bits refresh).
+  // 翻页了（或者刚换了一个窗口）：标题栏的章名和本章进度要跟着变，重画一次（还是同一页，系统只刷变的那点）。
+  // 控制栏也顺手收起来——它是临时呼出来用的，不是常亮的。/ The control bar closes again: it is summoned for a
+  // moment, not left on while reading.
   if (rd.seenPage !== u.page) {
     rd.seenPage = u.page;
+    bar = false;
     draw();
   }
   if (readerOpts && rd.backGap) fetchBack();
@@ -932,36 +933,23 @@ function readPage() {
     // 点右上角的进度就出/收控制栏（设备只把左、右三分之一的点按给翻页，中间那一下没有回调）。/ Tap the progress
     // top-right to show or hide the control bar (the device only reports taps as left/right thirds for paging).
     actions: [{ text: r.chPct + "%", onTap() { bar = !bar; draw(); } }],
-    dock: !readerOpts || bar ? readDock() : undefined,
+    dock: bar ? readDock() : undefined,
   }, opts);
 }
 
-// 控制栏：退回书架、跳上下一章、目录、排版。/ The control bar: back to the shelf, chapter jumps, contents, layout.
+// 控制栏：退回书架、目录、排版。都是文字按钮，不看图标也知道是什么；临时的，翻页就收起来。
+// The control bar: back to the shelf, contents, layout — all text buttons so they read at a glance. It is transient:
+// turning a page puts it away.
 function readDock() {
   return [
-    { text: N_("书架"), icon: "book", onTap() { leaveOnline(); page = "list"; draw(); } },
-    { text: N_("上一章"), onTap() { jumpCh(-1); } },
-    { text: N_("下一章"), onTap() { jumpCh(1); } },
-    { text: N_("目录"), icon: "list", onTap() { openToc(rd.b); } },
-    { text: N_("排版"), icon: "display", onTap() { page = "style"; draw(); } },
+    { text: N_("书架"), onTap() { leaveOnline(); page = "list"; draw(); } },
+    { text: N_("目录"), onTap() { openToc(rd.b); } },
+    { text: N_("排版"), onTap() { page = "style"; draw(); } },
   ];
 }
 
-// 跳到上/下一章的开头。/ Jump to the start of the previous or next chapter.
-function jumpCh(d) {
-  const r = rd;
-  if (!r) return;
-  const w = spot() || { it: r.segs[r.head], off: 0 };
-  if (!w.it) return;
-  let ch = w.it.ch + d;
-  if (r.b.total) ch = Math.max(0, Math.min(r.b.total - 1, ch));
-  else if (ch < 0) ch = 0;
-  if (ch === w.it.ch) return;
-  restartAt(r, { ch, k: 0, off: 0 });
-}
-
-// 按 at 重开一个窗口：清掉旧的，重新要段（换章、换字号后都走这里）。/ Reopen the window at `at`: drop the old one
-// and ask for the pieces again (used by chapter jumps and font changes).
+// 按 at 重开一个窗口：清掉旧的，重新要段（换字号后走这里）。/ Reopen the window at `at`: drop the old one and ask
+// for the pieces again (used when the font changes).
 function restartAt(r, at) {
   r.segs = [];
   r.P = [];
