@@ -752,9 +752,11 @@ export async function covers(ctx, { ids = [] } = {}) {
   }
   await Promise.all([worker(), worker(), worker()]);
   if (!files.length) return { blob: null, n: 0, missing };
+  // 注意：设备端 remote.unpack 要的是 {$blob} 引用，不是字符串。/ Note: the device's remote.unpack wants a
+  // {$blob} reference, not the bare string.
   const blob = await ctx.blob.put(ctx.zip(files), "application/zip", { ttl: 900 });
   ctx.log?.(`封面给出去 ${files.length} 张`);
-  return { blob: blob.$blob, n: files.length, missing };
+  return { blob, n: files.length, missing };
 }
 
 // 老固件没有 remote.unpack，一张一张给。/ Older firmware has no remote.unpack: give them one by one.
@@ -762,7 +764,7 @@ export async function cover(ctx, { bookId } = {}) {
   const id = String(bookId);
   if (!(await coverFile(ctx, id))) return { blob: null };
   const blob = await ctx.blob.put(Buffer.from(await ctx.files.read(coverPath(id))), "image/jpeg", { ttl: 900 });
-  return { blob: blob.$blob };
+  return { blob };
 }
 
 /* ---- 排队：设备要哪章就抓哪章 / Queue: fetch what the device asks for ---- */

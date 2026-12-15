@@ -8,7 +8,7 @@
     "zh": "京东读书网页版：在宿主面板登录一次，设备上翻你的书架、选章在线看。宿主边读边把正文一段段推过来，不批量下载。",
     "en": "JD Read web: sign in once in the host panel, then browse your shelf and read chapter by chapter on the device. The host hands over the text piece by piece while you read; no bulk downloading."
   },
-  "version": "0.4.6",
+  "version": "0.4.8",
   "author": "ssxu",
   "icon": "book",
   "runtime": 2,

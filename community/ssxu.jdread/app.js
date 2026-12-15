@@ -70,6 +70,7 @@ function save() {
   storage.set("opened", opened);
   storage.set("tab", tab);
   storage.set("packed", packed);
+  storage.set("coverTried", coverTried);
   storage.set("pos", pos);
   storage.set("rdc", rdc);
   storage.set("tocIdx", tocIdx);
@@ -142,8 +143,14 @@ function trimTocs() {
 const coverOf = (b) => (packed[b.bookId] ? "data:covers.pack#" + b.bookId : undefined);
 
 // 分批取封面（一次 12 张，打成 zip）；老固件一张一张取。/ Fetch covers in batches (12 per zip); older firmware one by one.
+// 宿主没有封面的书（或者这一趟没取到）不能每画一次就重试一遍——5 分钟内不再问，免得刷日志、压图床。
+// A book the host has no cover for (or a batch that failed) must not be re-asked on every redraw: leave it alone for
+// 5 minutes, so the log and the image host stop being hammered.
+const COVER_TTL = 5 * 60e3;
+let coverTried = storage.get("coverTried", {});   // bookId → 上次要的时间 / when we last asked
 async function fetchCovers(ids) {
-  const want = (ids || []).filter((id) => id && !packed[id]);
+  const now = Date.now();
+  const want = (ids || []).filter((id) => id && !packed[id] && !(coverTried[id] && now - coverTried[id] < COVER_TTL));
   if (!want.length || coverBusy) return;
   coverBusy = true;
   try {
@@ -151,7 +158,9 @@ async function fetchCovers(ids) {
       const r = await remote.call("covers", { ids: want.slice(0, 12) });
       if (r.blob) {
         await remote.unpack(r.blob, "data:covers.pack");
-        for (const id of want.slice(0, 12)) packed[id] = true;
+        // 只标真正取到图的；missing 里的书宿主没有封面，标了也只会画个空块。/ Mark only the ones really
+        // fetched; a missing one has no cover and would just draw an empty block.
+        for (const id of want.slice(0, 12)) if (!((r.missing || []).indexOf(id) >= 0)) packed[id] = true;
       }
     } else {
       for (const id of want.slice(0, 4)) {
@@ -159,6 +168,7 @@ async function fetchCovers(ids) {
         if (r.blob) { await remote.save(r.blob, "data:covers.pack#" + id); packed[id] = true; }
       }
     }
+    for (const id of want.slice(0, 12)) coverTried[id] = now;
     save();
   } catch (e) { /* 下次再试 / try again later */ }
   coverBusy = false;
@@ -502,6 +512,7 @@ async function refresh(fresh) {
     const r = await remote.call("shelf", { fresh: !!fresh });
     shelf = r.books || [];
     cleanTocs();
+    if (fresh) coverTried = {};   // 刷新时把封面的退避清零，让它重新问一遍 / On a refresh, clear the cover backoff so it asks again.
     signedIn = !!r.signedIn;
     note = signedIn ? "" : N_("宿主上没登录京东读书。到宿主面板里点“去登录京东读书”，登录一次就行。");
     save();
