@@ -1,0 +1,44 @@
+{
+  "id": "ssxu.kavitabooks",
+  "name": { "zh": "Kavita 书库", "en": "Kavita Books" },
+  "description": {
+    "zh": "连你自己 NAS 上的 Kavita：书库、封面、章节目录，整本下载到卡上用系统阅读页看，阅读进度双向同步",
+    "en": "Your own Kavita on your NAS: libraries, covers and chapter lists, whole books downloaded to the card for the system reader, with two-way reading-progress sync"
+  },
+  "version": "0.2.1",
+  "icon": "book",
+  "runtime": 1,
+  "permissions": ["storage", "remote"],
+  "memory": "1M",
+  "remote": {
+    "functions": ["libraries", "series", "stats", "progress", "book", "save", "cover", "covers", "done"]
+  },
+  "server": {
+    "hosts": [],
+    "settingHosts": ["url"]
+  },
+  "settings": [
+    { "key": "s1", "type": "section", "label": "连接" },
+    {
+      "key": "url",
+      "type": "string",
+      "label": "Kavita 地址",
+      "help": "比如 http://192.168.1.10:5000。宿主机（Docker）能访问到就行，不用管阅读器那边怎么连"
+    },
+    {
+      "key": "apiKey",
+      "type": "secret",
+      "label": "API Key（推荐）",
+      "help": "在 Kavita 网页「用户设置 › 第三方客户端」里生成；留空就改用下面的用户名和密码登录"
+    },
+    { "key": "username", "type": "string", "label": "用户名（API Key 留空时用）" },
+    { "key": "password", "type": "secret", "label": "密码（API Key 留空时用）" },
+    { "key": "s2", "type": "section", "label": "缓存" },
+    { "key": "listTtl", "type": "number", "label": "列表在宿主上缓存几分钟", "default": 5, "min": 1, "max": 120 },
+    { "key": "cacheMB", "type": "number", "label": "宿主上的列表缓存上限（MB）", "default": 100, "min": 20, "max": 2000 },
+    { "key": "keepBooks", "type": "number", "label": "设备上最多留几本下载的书", "default": 8, "min": 1, "max": 30 },
+    { "key": "s3", "type": "section", "label": "进度" },
+    { "key": "sync", "type": "bool", "label": "把阅读进度回写到 Kavita", "default": true }
+  ],
+  "panel": { "functions": ["clearCache"] }
+}
