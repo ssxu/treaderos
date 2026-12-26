@@ -325,7 +325,10 @@ function listPage() {
 }
 
 // 书架行右边的小字：读到第几章 / 未读。/ The small value on a shelf row: where it was read to, or unread.
+// 行右边的小字：下架 / 加密 / 读到第几章 / 未读。/ The small value on a row: delisted / encrypted / chapter read / unread.
 function markOf(b) {
+  if (b.status === "down") return N_("已下架");
+  if (b.status === "enc") return N_("正文加密");
   const p = pos[b.bookId];
   if (p && p.ch != null) return N_("读到第 ") + (p.ch + 1) + " 章";
   return N_("未读");
@@ -552,6 +555,15 @@ async function openToc(b, force) {
 
 function openBook(b) {
   note = "";
+  // 下架 / 加密的书京东不让读：说清楚，别再点一次试一次。/ Delisted or encrypted books can't be read: say so and
+  // don't try again on every tap.
+  if (b.status === "down" || b.status === "enc") {
+    note = b.status === "down"
+      ? t(N_("《{title}》京东上已下架，读不了。", { title: b.title }))
+      : t(N_("《{title}》的正文是加密的，页面里解不开，读不了。", { title: b.title }));
+    draw();
+    return;
+  }
   // 最近读只认在这台机器上打开过的。/ Recently read counts only what was opened here.
   opened[b.bookId] = { t: Date.now(), title: b.title, author: b.author || "" };
   save();
@@ -836,6 +848,14 @@ async function fetchAhead(w) {
     const r = await remote.call("segments", { bookId: id, chapter: need.ch, seg: need.k, read: at, pick: r0.pick });
     if (rd !== r0) return;
     r0.pick = false;
+    // 下架 / 加密：说清楚，别再一遍遍去要。/ Delisted / encrypted: say so and stop asking.
+    if (r.status) {
+      rd.status = r.status;
+      rd.why = r.why || "";
+      rd.end = true;
+      if (page === "read") draw();
+      return;
+    }
     for (const it of r.items) segPut(id, it);
     save();
     rd.locked = r.locked;
@@ -883,7 +903,8 @@ function readPage() {
   }
   if (!r.segs.length) {
     const name = N_("第 ") + (r.start.ch + 1) + N_(" 章");
-    if (r.needLogin) body.push({ type: "text", text: t(N_("宿主上的京东登录过期了。按返回，点底栏「登录」重新扫一下，再回来接着读——已经抓下来的都还在。")) });
+    if (r.status) body.push({ type: "text", text: r.status === "down" ? t(N_("这本书京东上已下架，读不了。")) : t(N_("这本书的正文是加密的，页面里解不开，读不了。")) + (r.why ? t(N_("（{why}）", { why: r.why })) : "") });
+    else if (r.needLogin) body.push({ type: "text", text: t(N_("宿主上的京东登录过期了。按返回，点底栏「登录」重新扫一下，再回来接着读——已经抓下来的都还在。")) });
     else if (r.locked >= 0 && r.locked <= r.start.ch) body.push({ type: "text", text: name + t(N_("没有购买（或者要重新登录京东读书后才能看）。")) });
     else if (r.error) body.push({ type: "text", text: t(N_("没取到：")) + r.error + t(N_("。过一会儿自动再试。")) });
     else {

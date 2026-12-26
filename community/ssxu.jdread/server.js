@@ -135,8 +135,19 @@ export function catalogItem(it, i) {
 // 目录一直留在宿主上：只有用户点「刷新」才重新去网站拿。/ The contents stay on the host for good; only an explicit
 // refresh goes back to the web.
 const TOC_TTL = 100 * 365 * 86400e3;
+// 目录存成宿主的文件（一本一个 toc/<书号>.json），不存 kv：kv 是一个整份重写的 JSON，几个版本的 worker 同时跑会
+// 互相覆盖（宿主自己也是这么提醒的），升级一次刚取到的目录就可能没了。kv 里老版本写的还认。
+// The contents live in one file per book (toc/<id>.json), not in kv: kv is a single JSON file rewritten whole, and
+// workers of several versions overwrite each other (the host warns about exactly that), so an upgrade could lose a
+// catalog just fetched. Entries older versions wrote into kv are still honoured.
+const tocPath = (bookId) => "toc/" + bookId + ".json";
 async function catalogOf(ctx, bookId, fresh) {
-  const hit = await kvGet(ctx, "toc:" + bookId, null);
+  let hit = null;
+  try {
+    hit = JSON.parse(String(await ctx.files.read(tocPath(bookId))));
+  } catch {
+    hit = await kvGet(ctx, "toc:" + bookId, null);
+  }
   if (hit && Array.isArray(hit.list) && hit.list.length) {
     if (fresh) return null;
     if (!hit.t || Date.now() - hit.t < TOC_TTL) return hit;
@@ -146,7 +157,7 @@ async function catalogOf(ctx, bookId, fresh) {
 
 async function saveCatalog(ctx, bookId, list) {
   const cur = { list, t: Date.now() };
-  await ctx.kv.set("toc:" + bookId, cur);
+  await ctx.files.write(tocPath(bookId), JSON.stringify(cur));
   return cur;
 }
 
@@ -365,12 +376,43 @@ async function shelfCache(ctx, fresh) {
   return null;
 }
 
+// 书的状态：正常 / down 下架 / enc 加密。存在宿主上，设备照着显示，免得每次都去试。
+// A book's state: fine / down (delisted) / enc (encrypted). Kept on the host and shown on the device, so it isn't
+// retried every time.
+const statusPath = (bookId) => "status/" + bookId + ".json";
+async function statusOf(ctx, bookId) {
+  try {
+    const v = JSON.parse(String(await ctx.files.read(statusPath(bookId))));
+    return v && v.s ? v : null;
+  } catch {
+    return null;
+  }
+}
+async function markStatus(ctx, bookId, s, why) {
+  await ctx.files.write(statusPath(bookId), JSON.stringify({ s, why: String(why || "").slice(0, 120), t: Date.now() }));
+  ctx.log?.(`《${bookId}》标记为${s === "down" ? "已下架" : "正文加密"}${why ? "：" + String(why).slice(0, 60) : ""}`);
+}
+async function clearStatuses(ctx) {
+  for (const n of await ctx.files.list()) if (String(n).indexOf("status/") === 0) await ctx.files.remove(n).catch(() => {});
+}
+async function withStatus(ctx, books) {
+  const out = [];
+  for (const b of books) {
+    const st = await statusOf(ctx, b.bookId);
+    out.push(st ? { ...b, status: st.s, why: st.why } : b);
+  }
+  return out;
+}
+
 export async function shelf(ctx, { fresh = false } = {}) {
+  // 点「刷新」是把状态也清掉重新认一遍，书哪天重新上架、加密解开了，刷新一下就能看到。/ "Refresh" clears the
+  // states too, so a book that comes back or is decrypted shows up after one refresh.
+  if (fresh) await clearStatuses(ctx);
   const signed = await cachedSigned(ctx);
   const cached = await shelfCache(ctx, fresh);
   if (cached) {
     ctx.log?.(`书架用宿主上存着的 ${cached.books.length} 本`);
-    return { books: cached.books, signedIn: signed, dbg: { cache: true, apiArrays: cached.books.length } };
+    return { books: await withStatus(ctx, cached.books), signedIn: signed, dbg: { cache: true, apiArrays: cached.books.length } };
   }
   let cards = [];
   let dbg = { url: "", textLen: 0, resp: 0, apiArrays: 0 };
@@ -450,7 +492,7 @@ export async function shelf(ctx, { fresh = false } = {}) {
   ctx.log?.(`书架取到 ${books.length} 本（接口 ${apiBooks.length}，卡片 ${cards.length}）`);
   await remember(ctx, books);
   await ctx.kv.set("shelf", { books, t: Date.now() });
-  return { books, signedIn: signed, dbg };
+  return { books: await withStatus(ctx, books), signedIn: signed, dbg };
 }
 
 // 登录状态：浏览器里有没有京东的登录 Cookie。/ Signed in? Look for JD's login cookies in the browser.
@@ -490,23 +532,47 @@ export async function status(ctx) {
 export async function chapters(ctx, { bookId, fresh = false } = {}) {
   bookId = String(bookId);
   let cat = await catalogOf(ctx, bookId, fresh);
+  // 京东自己会说明为什么拿不到（下架、要登录…），把它的话带出来，比一句“取不到”有用。它明确说了的，两分钟内
+  // 不再白开一次页面；没说的话（多半是网络抖一下）照旧每次都重试。
+  // JD says why itself (delisted, sign in…) in the catalog reply; carry its words instead of a bare "could not get".
+  // When it said something, don't reopen the page for two minutes; when it said nothing (a flaky network) retry as
+  // before.
+  let why = "";
+  const failKey = "tocFail:" + bookId;
   if (!cat) {
-    const { got } = await watch(ctx, readerUrl(bookId, 0), 3000);
-    for (const g of got) {
-      let j;
-      try { j = JSON.parse(g.body); } catch { continue; }
-      const arr = findCatalog(j)[0];
-      if (arr) {
-        const list = arr.map(catalogItem).filter(Boolean);
-        if (list.length) {
-          cat = await saveCatalog(ctx, bookId, list);
-          ctx.log?.(`《${bookId}》目录 ${list.length} 章`);
-          break;
+    const old = await kvGet(ctx, failKey, null);
+    if (old && old.why && Date.now() - old.t < 2 * 60e3) throw fail(`《${bookId}》拿不到目录：${old.why}`);
+  }
+  if (!cat) {
+    // 目录是页面自己发的一个请求，慢的时候三秒不一定等得到，所以给五秒；还没有就再开一次页面。
+    // The catalog is one request the page itself makes; when it is slow three seconds may not be enough, so allow
+    // five and, if that fails, open the page once more.
+    for (let tryN = 0; tryN < 2 && !cat; tryN++) {
+      const { got } = await watch(ctx, readerUrl(bookId, 0), 5000);
+      for (const g of got) {
+        let j;
+        try { j = JSON.parse(g.body); } catch { continue; }
+        if (!why && /catalog/.test(g.url) && j && j.result_code && j.message) {
+          why = String(j.message).slice(0, 80);
+          if (/下架|不在架|已下线/.test(why)) await markStatus(ctx, bookId, "down", why);
+        }
+        const arr = findCatalog(j)[0];
+        if (arr) {
+          const list = arr.map(catalogItem).filter(Boolean);
+          if (list.length) {
+            cat = await saveCatalog(ctx, bookId, list);
+            ctx.log?.(`《${bookId}》目录 ${list.length} 章`);
+            break;
+          }
         }
       }
     }
   }
-  if (!cat) throw fail("拿不到这本书的目录（先在宿主面板点“试抓”，看看取到了什么）");
+  if (!cat) {
+    if (why) await ctx.kv.set(failKey, { why, t: Date.now() });
+    throw fail(`《${bookId}》拿不到目录${why ? "：" + why : "（先在宿主面板点“试抓”，看看取到了什么）"}`);
+  }
+  await ctx.kv.delete(failKey);
   return { titles: cat.list.map((x) => x.title), total: cat.list.length, signedIn: await cachedSigned(ctx) };
 }
 
@@ -594,6 +660,18 @@ async function grabChapter(ctx, bookId, ch, item) {
   const text = paras.join("\n");
   ctx.log?.(`《${bookId}》第 ${ch + 1} 章：${how} ${text.length} 字`);
   const needLogin = !!(dom && dom.needLogin);
+  // 页面里一个字都没渲染、接口给的又是一大段不像中文的东西：那是加密的正文，别当正文存下来。
+  // Nothing rendered and the API handed over a long non-Chinese blob: that is encrypted text — don't store it as text.
+  const cjk = (text.match(/[一-龥]/g) || []).length;
+  const encrypted = !(dom && dom.len > 60) && text.length > 200 && cjk / Math.max(1, text.length) < 0.15;
+  if (encrypted) {
+    return {
+      encrypted: true,
+      why: "京东给的正文是加密的，页面里解不开",
+      diag,
+      resp: got.map((g) => `${g.url.replace(/^https?:\/\//, "").slice(0, 80)} [${g.ct || "?"}] ${g.body.length}B`),
+    };
+  }
   const bad = !text.length || (dom && dom.locked) || text.length < 120;
   if (bad && !(item && item.free && text.length >= 120)) {
     // 没登录不算“没有购买”：不写 .lock，等重新登录后再抓。/ Signed out is not "not purchased": no lock file, so a
@@ -616,6 +694,10 @@ async function captureChapter(ctx, bookId, list, ch) {
   if (r.needLogin) {
     ctx.log?.(`《${bookId}》第 ${ch + 1} 章：宿主上的京东登录失效了，先不抓`);
     return { needLogin: true };
+  }
+  if (r.encrypted) {
+    await markStatus(ctx, bookId, "enc", r.why);
+    return { encrypted: true };
   }
   if (r.locked) {
     await markLocked(ctx, bookId, ch);
@@ -804,6 +886,13 @@ async function loop(ctx) {
       await markLocked(ctx, bookId, ch);   // 不再反复试同一章 / don't keep retrying it
       continue;
     }
+    if (r.encrypted) {
+      // 这本书的正文是加密的：整本别再抓了，设备上会标出来。/ This book's text is encrypted: stop, the device
+      // shows it as such.
+      delete q[bookId];
+      await ctx.kv.set("want", q);
+      return;
+    }
     if (r.needLogin) {
       // 登录失效：停下，不写任何“没有购买”的标记；重新登录后设备再来要就能接着抓。
       // Sign-in expired: stop, write nothing; once signed in again the device can ask and we carry on.
@@ -819,11 +908,23 @@ async function loop(ctx) {
 
 export async function segments(ctx, { bookId, chapter = 0, seg = 0, chars = 20000, before = false } = {}) {
   bookId = String(bookId);
+  // 已经标过下架 / 加密的，直接说清楚，别再开页面去试。/ Already marked delisted / encrypted: say so, don't try again.
+  const st = await statusOf(ctx, bookId);
+  if (st) return { items: [], status: st.s, why: st.why, total: 0, end: true };
   let cat = await catalogOf(ctx, bookId);
-  if (!cat) await chapters(ctx, { bookId });
-  cat = cat || (await catalogOf(ctx, bookId));
+  // 目录拿不到时把京东自己的话带出来（下架、要登录…）；也别再一遍遍重开页面。/ Carry JD's own words (delisted,
+  // sign in…) and don't reopen the page over and over.
+  if (!cat) {
+    try {
+      await chapters(ctx, { bookId });
+    } catch (e) {
+      throw fail(String(e && e.message) || `《${bookId}》拿不到目录`);
+    }
+    cat = await catalogOf(ctx, bookId);
+  }
+  if (!cat) throw fail(`《${bookId}》拿不到目录`);
   const list = cat.list;
-  if (!list.length) throw fail("拿不到这本书的目录");
+  if (!list.length) throw fail(`《${bookId}》目录是空的（先在宿主面板点“试抓”，看看取到了什么）`);
   const total = list.length;
   const at = Math.trunc(Number(chapter));
   if (!(at >= 0 && at < total)) throw fail("目录里没有这一章", 400);
@@ -960,6 +1061,8 @@ export async function signOut(ctx) {
   await ctx.kv.delete("needLogin");
   await ctx.kv.set("shelf", { books: [], t: 0 });
   for (const k of await ctx.kv.keys()) if (String(k).indexOf("toc:") === 0) await ctx.kv.delete(k);
+  for (const n of await ctx.files.list()) if (String(n).indexOf("toc/") === 0) await ctx.files.remove(n).catch(() => {});
+  await clearStatuses(ctx);
   return { message: "已退出登录（清了宿主浏览器里的京东 Cookie、书架和目录缓存；抓下来的章节还留着）" };
 }
 
